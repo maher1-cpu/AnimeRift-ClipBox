@@ -105,6 +105,8 @@ async function tmdbDetails(id, type) {
     }
   } catch (_) {}
   return {
+    id: String(id),
+    type,
     title: data.name || data.title || '',
     originalTitle: data.original_name || data.original_title || '',
     englishTitle,
@@ -112,29 +114,42 @@ async function tmdbDetails(id, type) {
   };
 }
 async function animeTitleAliases(tmdb) {
-  // Curated aliases cover common catalogue naming differences. AniList adds
-  // native Japanese, romaji and synonyms when its lookup is available.
-  const curated = /witch\s*hat\s*atelier|tongari\s*boushi/i.test(
-    [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].join(' ')
-  ) ? ['Witch Hat Atelier', 'Tongari Boushi no Atelier', 'Tongari Boushi no Atorie',
-    'とんがり帽子のアトリエ', 'Atelier of Witch Hat', "L'Atelier des Sorciers",
-    'ورشة قبعة الساحرة'] : [];
-  const searchTitle = tmdb.englishTitle || tmdb.title || tmdb.originalTitle;
-  if (!searchTitle) return curated;
+  // Resolve aliases generically from TMDB alternative titles and AniList.
+  // No single-series hard-coded exception: all aliases feed the same matcher.
+  const aliases = [];
+  const tmdbType = tmdb.type === 'series' || tmdb.type === 'tv' ? 'tv' : 'movie';
   try {
-    const query = 'query ($search: String) { Media (search: $search, type: ANIME) { title { english romaji native } synonyms } }';
-    const res = await fetch('https://graphql.anilist.co', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ query, variables: { search: searchTitle } })
-    });
-    if (!res.ok) return curated;
-    const json = await res.json();
-    const media = json && json.data && json.data.Media;
-    if (!media) return curated;
-    return curated.concat([media.title && media.title.english, media.title && media.title.romaji,
-      media.title && media.title.native].concat(Array.isArray(media.synonyms) ? media.synonyms : []).filter(Boolean));
-  } catch (_) { return curated; }
+    const url = 'https://api.themoviedb.org/3/' + tmdbType + '/' +
+      encodeURIComponent(tmdb.id) + '/alternative_titles?api_key=' + TMDB_API_KEY;
+    const res = await fetch(url);
+    if (res.ok) {
+      const data = await res.json();
+      for (const row of (data.results || data.titles || [])) {
+        const name = row.title || row.name;
+        if (name) aliases.push(name);
+      }
+    }
+  } catch (_) {}
+  const searchTitles = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
+    .concat(aliases).filter((x, i, arr) => x && arr.indexOf(x) === i);
+  const query = 'query ($search: String) { Media (search: $search, type: ANIME) { title { english romaji native } synonyms } }';
+  for (const searchTitle of searchTitles.slice(0, 5)) {
+    try {
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query, variables: { search: searchTitle } })
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const media = json && json.data && json.data.Media;
+      if (!media) continue;
+      aliases.push(media.title && media.title.english, media.title && media.title.romaji,
+        media.title && media.title.native);
+      if (Array.isArray(media.synonyms)) aliases.push(...media.synonyms);
+    } catch (_) {}
+  }
+  return aliases.filter((x, i, arr) => x && arr.indexOf(x) === i);
 }
 function normalize(s) {
   return String(s || '').toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -169,11 +184,14 @@ async function getAnimeMatch(tmdb, dev) {
       else if (wanted.length >= 5 && name.length >= 5 &&
         (name.includes(wanted) || wanted.includes(name))) titleScore = Math.max(titleScore, 65);
     }
+    // Anime adaptation/sequel release years can differ; title identity stays dominant.
     let score = titleScore;
     const year = Number(item.release_year) || 0;
     if (tmdb.year && year) {
       const diff = Math.abs(year - tmdb.year);
-      score += diff === 0 ? 35 : diff === 1 ? 15 : -60;
+      if (diff === 0) score += 12;
+      else if (diff <= 2) score += 4;
+      else if (titleScore < 100) score -= 12;
     }
     if (score > bestScore) { best = item; bestScore = score; }
   }
