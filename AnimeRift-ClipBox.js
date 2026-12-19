@@ -112,9 +112,15 @@ async function tmdbDetails(id, type) {
   };
 }
 async function animeTitleAliases(tmdb) {
-  // AniList supplies native Japanese, romaji and alternate title names.
+  // Curated aliases cover common catalogue naming differences. AniList adds
+  // native Japanese, romaji and synonyms when its lookup is available.
+  const curated = /witch\s*hat\s*atelier|tongari\s*boushi/i.test(
+    [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].join(' ')
+  ) ? ['Witch Hat Atelier', 'Tongari Boushi no Atelier', 'Tongari Boushi no Atorie',
+    'とんがり帽子のアトリエ', 'Atelier of Witch Hat', "L'Atelier des Sorciers",
+    'ورشة قبعة الساحرة'] : [];
   const searchTitle = tmdb.englishTitle || tmdb.title || tmdb.originalTitle;
-  if (!searchTitle) return [];
+  if (!searchTitle) return curated;
   try {
     const query = 'query ($search: String) { Media (search: $search, type: ANIME) { title { english romaji native } synonyms } }';
     const res = await fetch('https://graphql.anilist.co', {
@@ -122,13 +128,13 @@ async function animeTitleAliases(tmdb) {
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ query, variables: { search: searchTitle } })
     });
-    if (!res.ok) return [];
+    if (!res.ok) return curated;
     const json = await res.json();
     const media = json && json.data && json.data.Media;
-    if (!media) return [];
-    return [media.title && media.title.english, media.title && media.title.romaji,
-      media.title && media.title.native].concat(Array.isArray(media.synonyms) ? media.synonyms : []).filter(Boolean);
-  } catch (_) { return []; }
+    if (!media) return curated;
+    return curated.concat([media.title && media.title.english, media.title && media.title.romaji,
+      media.title && media.title.native].concat(Array.isArray(media.synonyms) ? media.synonyms : []).filter(Boolean));
+  } catch (_) { return curated; }
 }
 function normalize(s) {
   return String(s || '').toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -213,7 +219,9 @@ async function getStreams(tmdbId, type, season, episode) {
     const epUrl = BASE + '/library/episodes/' + encodeURIComponent(animeId) + '?sort_by_latest=1&with_arcs=true&with_favorites=true';
     const epJson = await requestJson(epUrl, 'GET', null, dev);
     const episodes = Array.isArray(epJson.items) ? epJson.items : [];
-    const targetEp = episodes.find(e => Number(e.episode_number) === Number(episode));
+    const targetEp = episodes.find(e =>
+      Number(e.episode_number ?? e.episodeNumber ?? e.number ?? e.ep_number) === Number(episode)
+    );
     if (!targetEp || !targetEp._id) return [];
 
     const sourcesUrl = BASE + '/library/episode/sources';
