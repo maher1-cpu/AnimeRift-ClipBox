@@ -171,7 +171,7 @@ async function getStreams(tmdbId, type, season, episode) {
       if (!src._id) continue;
       const qualities = Array.isArray(src.qualities) && src.qualities.length
         ? src.qualities.map(String).sort((a, b) => qualityNumber(b) - qualityNumber(a))
-        : ['1080', '720', '480', '360', '240'];
+        : [''];
       for (const q of qualities) {
         try {
           const canUrl = BASE + '/library/episode/source/can_play';
