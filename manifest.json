@@ -1,14 +1,14 @@
 {
   "name": "AnimeRift ClipBox",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "scrapers": [
     {
       "id": "animerift",
       "name": "AnimeRift",
       "author": "Maher Hosny",
-      "description": "AnimeRift anime streams adapter for ClipBox; all available Arabic SUB/DUB qualities for testing. TV episodes only.",
+      "description": "AnimeRift anime streams adapter for ClipBox; restored last known working matching and source flow. TV episodes only.",
       "filename": "AnimeRift-ClipBox.js",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "enabled": true,
       "supportedTypes": [
         "tv"
