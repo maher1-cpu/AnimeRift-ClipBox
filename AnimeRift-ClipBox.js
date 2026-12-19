@@ -132,8 +132,29 @@ async function getAnimeMatch(tmdb, dev) {
 }
 function qualityNumber(q, url) {
   const s = String(q || '') + ' ' + String(url || '');
-  const m = s.match(/(2160|1440|1080|720|480|360|240)/);
+  const m = s.match(/(4320|2160|1440|1080|720|576|540|480|360|240)/i);
   return m ? Number(m[1]) : 0;
+}
+function qualityEntries(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    let value = item;
+    let label = '';
+    if (item && typeof item === 'object') {
+      value = item.quality ?? item.resolution ?? item.height ?? item.value ?? item.label ?? item.name;
+      label = item.label ?? item.name ?? item.quality ?? item.resolution ?? item.height ?? '';
+    }
+    if (value == null || value === '') continue;
+    const key = String(value);
+    const n = qualityNumber(label || key);
+    const unique = n ? String(n) : key.toLowerCase();
+    if (seen.has(unique)) continue;
+    seen.add(unique);
+    out.push({ value, label: String(label || value), number: n });
+  }
+  return out.sort((a, b) => b.number - a.number);
 }
 async function getStreams(tmdbId, type, season, episode) {
   try {
@@ -169,45 +190,47 @@ async function getStreams(tmdbId, type, season, episode) {
     const streams = [];
     for (const src of sorted) {
       if (!src._id) continue;
-      const qualities = Array.isArray(src.qualities) && src.qualities.length
-        ? src.qualities.map(String).sort((a, b) => qualityNumber(b) - qualityNumber(a))
-        : [''];
-      for (const q of qualities) {
-        try {
-          const canUrl = BASE + '/library/episode/source/can_play';
-          const can = await requestJson(canUrl, 'POST', {
-            episodeId: targetEp._id, hostId: src._id, is_download: false, event_name: 'play_episode_unlocked'
-          }, dev);
-          const directUrl = BASE + '/library/episode/source/direct_link';
-          const body = { id: src._id, with_internal_player: '1', sessionId: can.sessionId || '' };
-          if (q) body.quality = q;
-          const direct = await requestJson(directUrl, 'POST', body, dev);
-          let videoUrl = direct.videoUrl || '';
-          let videoHeaders = Object.assign({ 'User-Agent': PLAYER_UA }, direct.http_headers || {});
-          if (!videoUrl && direct.ticket_response === true && direct.fileId && direct.ticket) {
-            const wait = Math.max(0, Number(direct.wait_time || 5)) * 1000 + 500;
-            await new Promise(resolve => setTimeout(resolve, Math.min(wait, 15000)));
-            const tapeUrl = 'https://api.streamtape.com/file/dl?file=' + encodeURIComponent(direct.fileId) + '&ticket=' + encodeURIComponent(direct.ticket);
-            const tapeRes = await fetch(tapeUrl, { headers: { 'User-Agent': CLIENT_UA, Accept: 'application/json' } });
-            const tape = await tapeRes.json();
-            videoUrl = tape && tape.result && tape.result.url || '';
-            videoHeaders = { 'User-Agent': PLAYER_UA, Accept: '*/*' };
-          }
-          if (!videoUrl) continue;
-          const quality = qualityNumber(q, videoUrl);
-          const server = src.server_name || 'AnimeRift';
-          const subtitle = src.sub_title || 'AR';
-          streams.push({
-            name: 'AnimeRift ' + (tmdb.title || anime.title || 'Anime') + (tmdb.year ? ' ' + tmdb.year : ''),
-            title: server + ' [' + subtitle + ']' + (q ? ' • ' + q : ''),
-            url: videoUrl,
-            quality: quality || undefined,
-            language: 'Arabic',
-            headers: videoHeaders,
-            behaviorHints: { bingeGroup: 'animerift-' + (src.provider || server) }
-          });
-        } catch (e) { /* keep trying other host/quality entries */ }
-      }
+      // Preserve every quality actually reported by AnimeRift; never fabricate resolutions.
+      const available = qualityEntries(src.qualities);
+      const qualities = available.length ? available : [{ value: '', label: '', number: 0 }];
+      try {
+        const canUrl = BASE + '/library/episode/source/can_play';
+        const can = await requestJson(canUrl, 'POST', {
+          episodeId: targetEp._id, hostId: src._id, is_download: false, event_name: 'play_episode_unlocked'
+        }, dev);
+        for (const q of qualities) {
+          try {
+            const directUrl = BASE + '/library/episode/source/direct_link';
+            const body = { id: src._id, with_internal_player: '1', sessionId: can.sessionId || '' };
+            if (q.value !== '') body.quality = q.value;
+            const direct = await requestJson(directUrl, 'POST', body, dev);
+            let videoUrl = direct.videoUrl || '';
+            let videoHeaders = Object.assign({ 'User-Agent': PLAYER_UA }, direct.http_headers || {});
+            if (!videoUrl && direct.ticket_response === true && direct.fileId && direct.ticket) {
+              const wait = Math.max(0, Number(direct.wait_time || 5)) * 1000 + 500;
+              await new Promise(resolve => setTimeout(resolve, Math.min(wait, 15000)));
+              const tapeUrl = 'https://api.streamtape.com/file/dl?file=' + encodeURIComponent(direct.fileId) + '&ticket=' + encodeURIComponent(direct.ticket);
+              const tapeRes = await fetch(tapeUrl, { headers: { 'User-Agent': CLIENT_UA, Accept: 'application/json' } });
+              const tape = await tapeRes.json();
+              videoUrl = tape && tape.result && tape.result.url || '';
+              videoHeaders = { 'User-Agent': PLAYER_UA, Accept: '*/*' };
+            }
+            if (!videoUrl) continue;
+            const quality = q.number || qualityNumber(q.label, videoUrl);
+            const server = src.server_name || 'AnimeRift';
+            const subtitle = src.sub_title || 'AR';
+            streams.push({
+              name: 'AnimeRift ' + (tmdb.title || anime.title || 'Anime') + (tmdb.year ? ' ' + tmdb.year : ''),
+              title: server + ' [' + subtitle + ']' + (q.label ? ' • ' + q.label : (quality ? ' • ' + quality + 'p' : '')),
+              url: videoUrl,
+              quality: quality || undefined,
+              language: 'Arabic',
+              headers: videoHeaders,
+              behaviorHints: { bingeGroup: 'animerift-' + (src.provider || server) }
+            });
+          } catch (e) { /* keep trying other quality entries */ }
+        }
+      } catch (e) { /* keep trying other hosts */ }
     }
     return streams;
   } catch (e) {
