@@ -111,6 +111,25 @@ async function tmdbDetails(id, type) {
     year: Number((data.first_air_date || data.release_date || '').slice(0, 4)) || 0
   };
 }
+async function animeTitleAliases(tmdb) {
+  // AniList supplies native Japanese, romaji and alternate title names.
+  const searchTitle = tmdb.englishTitle || tmdb.title || tmdb.originalTitle;
+  if (!searchTitle) return [];
+  try {
+    const query = 'query ($search: String) { Media (search: $search, type: ANIME) { title { english romaji native } synonyms } }';
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, variables: { search: searchTitle } })
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    const media = json && json.data && json.data.Media;
+    if (!media) return [];
+    return [media.title && media.title.english, media.title && media.title.romaji,
+      media.title && media.title.native].concat(Array.isArray(media.synonyms) ? media.synonyms : []).filter(Boolean);
+  } catch (_) { return []; }
+}
 function normalize(s) {
   return String(s || '').toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
@@ -120,22 +139,29 @@ async function searchAnime(query, dev) {
   return Array.isArray(json.items) ? json.items : [];
 }
 async function getAnimeMatch(tmdb, dev) {
-  // Search all title variants: an initial non-empty result can be unrelated.
-  const queries = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
-    .filter((x, i, a) => x && a.indexOf(x) === i);
+  // Use multilingual aliases so titles like Witch Hat Atelier can match by
+  // English, romaji, or native Japanese name in the AnimeRift catalogue.
+  const aliases = await animeTitleAliases(tmdb);
+  const titleVariants = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].concat(aliases);
+  const queries = titleVariants.filter((x, i, a) => x && a.indexOf(x) === i);
   let candidates = [];
-  for (const q of queries) candidates = candidates.concat(await searchAnime(q, dev));
+  for (const q of queries) {
+    try { candidates = candidates.concat(await searchAnime(q, dev)); } catch (_) {}
+  }
   if (!candidates.length) return null;
-  const wantedTitles = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].map(normalize).filter(Boolean);
+  const wantedTitles = titleVariants.map(normalize).filter(Boolean);
   let best = null, bestScore = -1000;
   for (const item of candidates) {
-    const names = [item.title, item.title_translations && item.title_translations.ar,
-      item.title_translations && item.title_translations.en, item.title_translations && item.title_translations.jp,
-      item.title_translations && item.title_translations.romaji].map(normalize).filter(Boolean);
+    const translations = item.title_translations || {};
+    const names = [item.title, translations.ar, translations.en, translations.jp,
+      translations.romaji, item.original_title, item.english_title, item.romaji_title]
+      .concat(Array.isArray(item.synonyms) ? item.synonyms : [])
+      .map(normalize).filter(Boolean);
     let titleScore = 0;
     for (const wanted of wantedTitles) for (const name of names) {
       if (name === wanted) titleScore = Math.max(titleScore, 100);
-      else if (name.includes(wanted) || wanted.includes(name)) titleScore = Math.max(titleScore, 65);
+      else if (wanted.length >= 5 && name.length >= 5 &&
+        (name.includes(wanted) || wanted.includes(name))) titleScore = Math.max(titleScore, 65);
     }
     let score = titleScore;
     const year = Number(item.release_year) || 0;
@@ -145,7 +171,7 @@ async function getAnimeMatch(tmdb, dev) {
     }
     if (score > bestScore) { best = item; bestScore = score; }
   }
-  // Fail closed rather than open an unrelated title on a weak match.
+  // Reject ambiguous/weak matches rather than selecting an unrelated anime.
   return best && bestScore >= 65 ? best : null;
 }
 function qualityNumber(q, url) {
