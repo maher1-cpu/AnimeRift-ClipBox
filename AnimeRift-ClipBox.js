@@ -63,35 +63,17 @@ function headers(url, dev) {
     'x-scope': scopeFor(url)
   };
 }
-// AnimeRift gateway enforces request pacing. Reserve a serialized slot
-// across all gateway calls so bursts of title-alias searches do not get 429s.
-let gatewaySlotAt = 0;
-async function paceGateway() {
-  const slot = Math.max(Date.now(), gatewaySlotAt) + 1200;
-  gatewaySlotAt = slot;
-  const wait = slot - Date.now();
-  if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-}
 async function requestJson(url, method, body, dev) {
-  await paceGateway();
-  const request = async () => fetch(url, {
+  const res = await fetch(url, {
     method: method || 'GET',
     headers: headers(url, dev),
     body: method && method !== 'GET' ? JSON.stringify(body || {}) : undefined
   });
-  let res = await request();
-  if (res.status === 429) {
-    const retryAfter = Number(res.headers && res.headers.get && res.headers.get('Retry-After')) || 3;
-    await new Promise(resolve => setTimeout(resolve, Math.min(Math.max(retryAfter, 2), 20) * 1000));
-    await paceGateway();
-    res = await request();
-  }
   const text = await res.text();
   if (!res.ok) throw new Error('AnimeRift API HTTP ' + res.status + ': ' + text.slice(0, 250));
   return text ? JSON.parse(text) : {};
 }
 async function registerDevice(dev) {
-  await paceGateway();
   const url = BASE + '/auth/register/device?restore_session=1';
   const payload = {
     deviceId: dev.deviceId,
@@ -123,51 +105,11 @@ async function tmdbDetails(id, type) {
     }
   } catch (_) {}
   return {
-    id: String(id),
-    type,
     title: data.name || data.title || '',
     originalTitle: data.original_name || data.original_title || '',
     englishTitle,
     year: Number((data.first_air_date || data.release_date || '').slice(0, 4)) || 0
   };
-}
-async function animeTitleAliases(tmdb) {
-  // Resolve aliases generically from TMDB alternative titles and AniList.
-  // No single-series hard-coded exception: all aliases feed the same matcher.
-  const aliases = [];
-  const tmdbType = tmdb.type === 'series' || tmdb.type === 'tv' ? 'tv' : 'movie';
-  try {
-    const url = 'https://api.themoviedb.org/3/' + tmdbType + '/' +
-      encodeURIComponent(tmdb.id) + '/alternative_titles?api_key=' + TMDB_API_KEY;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      for (const row of (data.results || data.titles || [])) {
-        const name = row.title || row.name;
-        if (name) aliases.push(name);
-      }
-    }
-  } catch (_) {}
-  const searchTitles = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
-    .concat(aliases).filter((x, i, arr) => x && arr.indexOf(x) === i);
-  const query = 'query ($search: String) { Media (search: $search, type: ANIME) { title { english romaji native } synonyms } }';
-  for (const searchTitle of searchTitles.slice(0, 5)) {
-    try {
-      const res = await fetch('https://graphql.anilist.co', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query, variables: { search: searchTitle } })
-      });
-      if (!res.ok) continue;
-      const json = await res.json();
-      const media = json && json.data && json.data.Media;
-      if (!media) continue;
-      aliases.push(media.title && media.title.english, media.title && media.title.romaji,
-        media.title && media.title.native);
-      if (Array.isArray(media.synonyms)) aliases.push(...media.synonyms);
-    } catch (_) {}
-  }
-  return aliases.filter((x, i, arr) => x && arr.indexOf(x) === i);
 }
 function normalize(s) {
   return String(s || '').toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -178,57 +120,32 @@ async function searchAnime(query, dev) {
   return Array.isArray(json.items) ? json.items : [];
 }
 async function getAnimeMatch(tmdb, dev) {
-  // Use multilingual aliases so titles like Witch Hat Atelier can match by
-  // English, romaji, or native Japanese name in the AnimeRift catalogue.
-  const aliases = await animeTitleAliases(tmdb);
-  const titleVariants = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].concat(aliases);
-  // Keep gateway search requests bounded and paced. Core title fields are
-  // searched first; at most two extra catalogue aliases are used as fallbacks.
-  const coreQueries = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
+  // Search all title variants: an initial non-empty result can be unrelated.
+  const queries = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
     .filter((x, i, a) => x && a.indexOf(x) === i);
-  const aliasQueries = aliases.filter(x => x && !coreQueries.includes(x));
-  const queries = coreQueries.concat(aliasQueries.slice(0, 2));
   let candidates = [];
-  const seenCandidateIds = new Set();
-  for (const q of queries) {
-    try {
-      const found = await searchAnime(q, dev);
-      for (const item of found) {
-        const id = String(item && item._id || '');
-        if (id && !seenCandidateIds.has(id)) {
-          seenCandidateIds.add(id);
-          candidates.push(item);
-        }
-      }
-    } catch (_) {}
-  }
+  for (const q of queries) candidates = candidates.concat(await searchAnime(q, dev));
   if (!candidates.length) return null;
-  const wantedTitles = titleVariants.map(normalize).filter(Boolean);
+  const wantedTitles = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].map(normalize).filter(Boolean);
   let best = null, bestScore = -1000;
   for (const item of candidates) {
-    const translations = item.title_translations || {};
-    const names = [item.title, translations.ar, translations.en, translations.jp,
-      translations.romaji, item.original_title, item.english_title, item.romaji_title]
-      .concat(Array.isArray(item.synonyms) ? item.synonyms : [])
-      .map(normalize).filter(Boolean);
+    const names = [item.title, item.title_translations && item.title_translations.ar,
+      item.title_translations && item.title_translations.en, item.title_translations && item.title_translations.jp,
+      item.title_translations && item.title_translations.romaji].map(normalize).filter(Boolean);
     let titleScore = 0;
     for (const wanted of wantedTitles) for (const name of names) {
       if (name === wanted) titleScore = Math.max(titleScore, 100);
-      else if (wanted.length >= 5 && name.length >= 5 &&
-        (name.includes(wanted) || wanted.includes(name))) titleScore = Math.max(titleScore, 65);
+      else if (name.includes(wanted) || wanted.includes(name)) titleScore = Math.max(titleScore, 65);
     }
-    // Anime adaptation/sequel release years can differ; title identity stays dominant.
     let score = titleScore;
     const year = Number(item.release_year) || 0;
     if (tmdb.year && year) {
       const diff = Math.abs(year - tmdb.year);
-      if (diff === 0) score += 12;
-      else if (diff <= 2) score += 4;
-      else if (titleScore < 100) score -= 12;
+      score += diff === 0 ? 35 : diff === 1 ? 15 : -60;
     }
     if (score > bestScore) { best = item; bestScore = score; }
   }
-  // Reject ambiguous/weak matches rather than selecting an unrelated anime.
+  // Fail closed rather than open an unrelated title on a weak match.
   return best && bestScore >= 65 ? best : null;
 }
 function qualityNumber(q, url) {
@@ -270,9 +187,7 @@ async function getStreams(tmdbId, type, season, episode) {
     const epUrl = BASE + '/library/episodes/' + encodeURIComponent(animeId) + '?sort_by_latest=1&with_arcs=true&with_favorites=true';
     const epJson = await requestJson(epUrl, 'GET', null, dev);
     const episodes = Array.isArray(epJson.items) ? epJson.items : [];
-    const targetEp = episodes.find(e =>
-      Number(e.episode_number ?? e.episodeNumber ?? e.number ?? e.ep_number) === Number(episode)
-    );
+    const targetEp = episodes.find(e => Number(e.episode_number) === Number(episode));
     if (!targetEp || !targetEp._id) return [];
 
     const sourcesUrl = BASE + '/library/episode/sources';
