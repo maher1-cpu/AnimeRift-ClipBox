@@ -194,12 +194,15 @@ async function getStreams(tmdbId, type, season, episode) {
       const available = qualityEntries(src.qualities);
       const qualities = available.length ? available : [{ value: '', label: '', number: 0 }];
       try {
-        const canUrl = BASE + '/library/episode/source/can_play';
-        const can = await requestJson(canUrl, 'POST', {
-          episodeId: targetEp._id, hostId: src._id, is_download: false, event_name: 'play_episode_unlocked'
-        }, dev);
         for (const q of qualities) {
           try {
+            // AnimeRift consumes the can_play session on the first direct_link call.
+            // Request a fresh session for EACH quality, otherwise only the first
+            // resolution (usually 1080p) resolves and the remaining qualities fail.
+            const canUrl = BASE + '/library/episode/source/can_play';
+            const can = await requestJson(canUrl, 'POST', {
+              episodeId: targetEp._id, hostId: src._id, is_download: false, event_name: 'play_episode_unlocked'
+            }, dev);
             const directUrl = BASE + '/library/episode/source/direct_link';
             const body = { id: src._id, with_internal_player: '1', sessionId: can.sessionId || '' };
             if (q.value !== '') body.quality = q.value;
