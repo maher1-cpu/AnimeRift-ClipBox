@@ -63,6 +63,15 @@ function headers(url, dev) {
     'x-scope': scopeFor(url)
   };
 }
+// AnimeRift gateway enforces request pacing. Reserve a serialized slot
+// across all gateway calls so bursts of title-alias searches do not get 429s.
+let gatewaySlotAt = 0;
+async function paceGateway() {
+  const slot = Math.max(Date.now(), gatewaySlotAt) + 1200;
+  gatewaySlotAt = slot;
+  const wait = slot - Date.now();
+  if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+}
 async function requestJson(url, method, body, dev) {
   const res = await fetch(url, {
     method: method || 'GET',
@@ -164,10 +173,25 @@ async function getAnimeMatch(tmdb, dev) {
   // English, romaji, or native Japanese name in the AnimeRift catalogue.
   const aliases = await animeTitleAliases(tmdb);
   const titleVariants = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].concat(aliases);
-  const queries = titleVariants.filter((x, i, a) => x && a.indexOf(x) === i);
+  // Keep gateway search requests bounded and paced. Core title fields are
+  // searched first; at most two extra catalogue aliases are used as fallbacks.
+  const coreQueries = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
+    .filter((x, i, a) => x && a.indexOf(x) === i);
+  const aliasQueries = aliases.filter(x => x && !coreQueries.includes(x));
+  const queries = coreQueries.concat(aliasQueries.slice(0, 2));
   let candidates = [];
+  const seenCandidateIds = new Set();
   for (const q of queries) {
-    try { candidates = candidates.concat(await searchAnime(q, dev)); } catch (_) {}
+    try {
+      const found = await searchAnime(q, dev);
+      for (const item of found) {
+        const id = String(item && item._id || '');
+        if (id && !seenCandidateIds.has(id)) {
+          seenCandidateIds.add(id);
+          candidates.push(item);
+        }
+      }
+    } catch (_) {}
   }
   if (!candidates.length) return null;
   const wantedTitles = titleVariants.map(normalize).filter(Boolean);
