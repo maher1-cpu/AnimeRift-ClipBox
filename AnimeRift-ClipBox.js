@@ -73,11 +73,19 @@ async function paceGateway() {
   if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
 }
 async function requestJson(url, method, body, dev) {
-  const res = await fetch(url, {
+  await paceGateway();
+  const request = async () => fetch(url, {
     method: method || 'GET',
     headers: headers(url, dev),
     body: method && method !== 'GET' ? JSON.stringify(body || {}) : undefined
   });
+  let res = await request();
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers && res.headers.get && res.headers.get('Retry-After')) || 3;
+    await new Promise(resolve => setTimeout(resolve, Math.min(Math.max(retryAfter, 2), 20) * 1000));
+    await paceGateway();
+    res = await request();
+  }
   const text = await res.text();
   if (!res.ok) throw new Error('AnimeRift API HTTP ' + res.status + ': ' + text.slice(0, 250));
   return text ? JSON.parse(text) : {};
