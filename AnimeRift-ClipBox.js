@@ -185,7 +185,7 @@ async function getStreams(tmdbId, type, season, episode) {
       const priority = ['cr2', 'rift-streamer', 'streamtape'];
       const ai = priority.indexOf(a.provider || ''); const bi = priority.indexOf(b.provider || '');
       return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
-    }).slice(0, 6);
+    });
 
     const streams = [];
     for (const src of sorted) {
