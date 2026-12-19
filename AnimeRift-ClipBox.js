@@ -177,10 +177,8 @@ async function getStreams(tmdbId, type, season, episode) {
       animeId, episodeId: targetEp._id, episode_number: Number(targetEp.episode_number || episode)
     }, dev);
     const sources = Array.isArray(sourcesJson.items) ? sourcesJson.items : [];
-    const preferred = sources.filter(s => {
-      const sub = String(s.sub_title || '');
-      return sub.startsWith('ar_') || !sub;
-    });
+    // User-requested fixed playback: Arabic DUB only (exclude SUB and other tracks).
+    const preferred = sources.filter(s => String(s.sub_title || '').toLowerCase().startsWith('ar_dub'));
     const sorted = (preferred.length ? preferred : sources).sort((a, b) => {
       const priority = ['cr2', 'rift-streamer', 'streamtape'];
       const ai = priority.indexOf(a.provider || ''); const bi = priority.indexOf(b.provider || '');
@@ -192,7 +190,9 @@ async function getStreams(tmdbId, type, season, episode) {
       if (!src._id) continue;
       // Preserve every quality actually reported by AnimeRift; never fabricate resolutions.
       const available = qualityEntries(src.qualities);
-      const qualities = available.length ? available : [{ value: '', label: '', number: 0 }];
+      // User-requested fixed resolution: 720p only; do not fall back to other qualities.
+      const qualities = available.filter(q => q.number === 720);
+      if (!qualities.length) continue;
       try {
         for (const q of qualities) {
           try {
