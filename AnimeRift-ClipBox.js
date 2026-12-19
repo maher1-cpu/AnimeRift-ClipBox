@@ -91,6 +91,7 @@ async function requestJson(url, method, body, dev) {
   return text ? JSON.parse(text) : {};
 }
 async function registerDevice(dev) {
+  await paceGateway();
   const url = BASE + '/auth/register/device?restore_session=1';
   const payload = {
     deviceId: dev.deviceId,
