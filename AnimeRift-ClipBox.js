@@ -92,24 +92,11 @@ async function registerDevice(dev) {
 }
 async function tmdbDetails(id, type) {
   const isTv = type === 'series' || type === 'tv';
-  const endpoint = 'https://api.themoviedb.org/3/' + (isTv ? 'tv' : 'movie') + '/' + encodeURIComponent(id) + '?api_key=' + TMDB_API_KEY;
-  const res = await fetch(endpoint + '&language=ar');
+  const url = 'https://api.themoviedb.org/3/' + (isTv ? 'tv' : 'movie') + '/' + encodeURIComponent(id) + '?api_key=' + TMDB_API_KEY + '&language=ar';
+  const res = await fetch(url);
   if (!res.ok) throw new Error('TMDB HTTP ' + res.status);
   const data = await res.json();
-  let englishTitle = '';
-  try {
-    const enRes = await fetch(endpoint + '&language=en-US');
-    if (enRes.ok) {
-      const enData = await enRes.json();
-      englishTitle = enData.name || enData.title || '';
-    }
-  } catch (_) {}
-  return {
-    title: data.name || data.title || '',
-    originalTitle: data.original_name || data.original_title || '',
-    englishTitle,
-    year: Number((data.first_air_date || data.release_date || '').slice(0, 4)) || 0
-  };
+  return { title: data.name || data.title || '', originalTitle: data.original_name || data.original_title || '', year: Number((data.first_air_date || data.release_date || '').slice(0, 4)) || 0 };
 }
 function normalize(s) {
   return String(s || '').toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -120,33 +107,28 @@ async function searchAnime(query, dev) {
   return Array.isArray(json.items) ? json.items : [];
 }
 async function getAnimeMatch(tmdb, dev) {
-  // Search all title variants: an initial non-empty result can be unrelated.
-  const queries = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle]
-    .filter((x, i, a) => x && a.indexOf(x) === i);
+  const queries = [tmdb.title, tmdb.originalTitle].filter((x, i, a) => x && a.indexOf(x) === i);
   let candidates = [];
-  for (const q of queries) candidates = candidates.concat(await searchAnime(q, dev));
+  for (const q of queries) {
+    const items = await searchAnime(q, dev);
+    candidates = candidates.concat(items);
+    if (items.length) break;
+  }
   if (!candidates.length) return null;
-  const wantedTitles = [tmdb.englishTitle, tmdb.title, tmdb.originalTitle].map(normalize).filter(Boolean);
-  let best = null, bestScore = -1000;
+  const wanted = normalize(tmdb.title || tmdb.originalTitle);
+  let best = candidates[0];
+  let bestScore = -1;
   for (const item of candidates) {
-    const names = [item.title, item.title_translations && item.title_translations.ar,
-      item.title_translations && item.title_translations.en, item.title_translations && item.title_translations.jp,
-      item.title_translations && item.title_translations.romaji].map(normalize).filter(Boolean);
-    let titleScore = 0;
-    for (const wanted of wantedTitles) for (const name of names) {
-      if (name === wanted) titleScore = Math.max(titleScore, 100);
-      else if (name.includes(wanted) || wanted.includes(name)) titleScore = Math.max(titleScore, 65);
-    }
-    let score = titleScore;
-    const year = Number(item.release_year) || 0;
-    if (tmdb.year && year) {
-      const diff = Math.abs(year - tmdb.year);
-      score += diff === 0 ? 35 : diff === 1 ? 15 : -60;
-    }
+    const ar = item.title_translations && item.title_translations.ar;
+    const title = normalize(ar || item.title || '');
+    const original = normalize(item.title || '');
+    let score = (title === wanted || original === wanted) ? 100 : 0;
+    if (wanted && (title.includes(wanted) || wanted.includes(title))) score = Math.max(score, 70);
+    if (wanted && (original.includes(wanted) || wanted.includes(original))) score = Math.max(score, 60);
+    if (Number(item.release_year) && tmdb.year && Math.abs(Number(item.release_year) - tmdb.year) <= 1) score += 8;
     if (score > bestScore) { best = item; bestScore = score; }
   }
-  // Fail closed rather than open an unrelated title on a weak match.
-  return best && bestScore >= 65 ? best : null;
+  return best;
 }
 function qualityNumber(q, url) {
   const s = String(q || '') + ' ' + String(url || '');
