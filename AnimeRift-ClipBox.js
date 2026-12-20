@@ -106,29 +106,53 @@ async function searchAnime(query, dev) {
   const json = await requestJson(url, 'POST', { query }, dev);
   return Array.isArray(json.items) ? json.items : [];
 }
+function titleAliases(item) {
+  const values = [item.title, item.title_translations && Object.values(item.title_translations), item.title_en, item.title_jp, item.alternative_title, item.alternate_title];
+  const flat = [];
+  for (const v of values) {
+    if (Array.isArray(v)) flat.push(...v);
+    else if (v && typeof v === 'object') flat.push(...Object.values(v));
+    else if (v) flat.push(v);
+  }
+  return flat.map(normalize).filter(Boolean);
+}
+function tokenSimilarity(a, b) {
+  const aa = new Set(normalize(a).split(' ').filter(Boolean));
+  const bb = new Set(normalize(b).split(' ').filter(Boolean));
+  if (!aa.size || !bb.size) return 0;
+  let common = 0;
+  for (const t of aa) if (bb.has(t)) common++;
+  return common / new Set([...aa, ...bb]).size;
+}
 async function getAnimeMatch(tmdb, dev) {
   const queries = [tmdb.title, tmdb.originalTitle].filter((x, i, a) => x && a.indexOf(x) === i);
   let candidates = [];
   for (const q of queries) {
     const items = await searchAnime(q, dev);
     candidates = candidates.concat(items);
-    if (items.length) break;
   }
   if (!candidates.length) return null;
-  const wanted = normalize(tmdb.title || tmdb.originalTitle);
-  let best = candidates[0];
-  let bestScore = -1;
+  const wantedTitles = [tmdb.title, tmdb.originalTitle].map(normalize).filter(Boolean);
+  let best = null;
+  let bestScore = 0;
+  const seen = new Set();
   for (const item of candidates) {
-    const ar = item.title_translations && item.title_translations.ar;
-    const title = normalize(ar || item.title || '');
-    const original = normalize(item.title || '');
-    let score = (title === wanted || original === wanted) ? 100 : 0;
-    if (wanted && (title.includes(wanted) || wanted.includes(title))) score = Math.max(score, 70);
-    if (wanted && (original.includes(wanted) || wanted.includes(original))) score = Math.max(score, 60);
+    if (!item || !item._id || seen.has(item._id)) continue;
+    seen.add(item._id);
+    const aliases = titleAliases(item);
+    let score = 0;
+    for (const wanted of wantedTitles) {
+      for (const alias of aliases) {
+        if (alias === wanted) score = Math.max(score, 100);
+        else if (alias && wanted && (alias.includes(wanted) || wanted.includes(alias))) score = Math.max(score, 80);
+        else score = Math.max(score, tokenSimilarity(alias, wanted) * 72);
+      }
+    }
     if (Number(item.release_year) && tmdb.year && Math.abs(Number(item.release_year) - tmdb.year) <= 1) score += 8;
     if (score > bestScore) { best = item; bestScore = score; }
   }
-  return best;
+  // Never play a different anime merely because it was the first search result.
+  return bestScore >= 75 ? best : null;
 }
 function qualityNumber(q, url) {
   const s = String(q || '') + ' ' + String(url || '');
