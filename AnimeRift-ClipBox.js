@@ -107,27 +107,41 @@ async function searchAnime(query, dev) {
   return Array.isArray(json.items) ? json.items : [];
 }
 async function getAnimeMatch(tmdb, dev) {
+  // Search localized and original titles. A single first-result response can
+  // be an unrelated popular anime, so gather both result sets before ranking.
   const queries = [tmdb.title, tmdb.originalTitle].filter((x, i, a) => x && a.indexOf(x) === i);
   let candidates = [];
   for (const q of queries) {
-    const items = await searchAnime(q, dev);
-    candidates = candidates.concat(items);
-    if (items.length) break;
+    try { candidates = candidates.concat(await searchAnime(q, dev)); }
+    catch (e) { /* try remaining title variant */ }
   }
   if (!candidates.length) return null;
-  const wanted = normalize(tmdb.title || tmdb.originalTitle);
-  let best = candidates[0];
-  let bestScore = -1;
+  const wanted = queries.map(normalize).filter(Boolean);
+  let best = candidates[0], bestScore = -1;
+  const seen = new Set();
   for (const item of candidates) {
-    const ar = item.title_translations && item.title_translations.ar;
-    const title = normalize(ar || item.title || '');
-    const original = normalize(item.title || '');
-    let score = (title === wanted || original === wanted) ? 100 : 0;
-    if (wanted && (title.includes(wanted) || wanted.includes(title))) score = Math.max(score, 70);
-    if (wanted && (original.includes(wanted) || wanted.includes(original))) score = Math.max(score, 60);
-    if (Number(item.release_year) && tmdb.year && Math.abs(Number(item.release_year) - tmdb.year) <= 1) score += 8;
+    if (!item || !item._id || seen.has(item._id)) continue;
+    seen.add(item._id);
+    const aliases = [item.title];
+    if (item.title_translations && typeof item.title_translations === 'object')
+      aliases.push(...Object.values(item.title_translations));
+    if (Array.isArray(item.alternative_titles)) aliases.push(...item.alternative_titles);
+    const names = aliases.filter(Boolean).map(normalize);
+    let score = 0;
+    for (const w of wanted) for (const a of names) {
+      if (a === w) score = Math.max(score, 100);
+      else if (a.length >= 4 && w.length >= 4 && (a.includes(w) || w.includes(a)))
+        score = Math.max(score, 68);
+    }
+    if (Number(item.release_year) && tmdb.year) {
+      const diff = Math.abs(Number(item.release_year) - tmdb.year);
+      if (diff === 0) score += 10;
+      else if (diff === 1) score += 5;
+      else if (diff > 3) score -= 12;
+    }
     if (score > bestScore) { best = item; bestScore = score; }
   }
+  // Retain legacy fallback if titles have no comparable alias, but rank all hits.
   return best;
 }
 function qualityNumber(q, url) {
