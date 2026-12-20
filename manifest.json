@@ -1,14 +1,14 @@
 {
   "name": "AnimeRift ClipBox",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "scrapers": [
     {
       "id": "animerift",
       "name": "AnimeRift",
       "author": "Maher Hosny",
-      "description": "AnimeRift anime streams adapter for ClipBox; restored last known working matching and source flow. TV episodes only.",
+      "description": "AnimeRift ClipBox adapter restored to pre-title-matching all-quality baseline; TV episodes only.",
       "filename": "AnimeRift-ClipBox.js",
-      "version": "1.4.2",
+      "version": "1.4.3",
       "enabled": true,
       "supportedTypes": [
         "tv"
